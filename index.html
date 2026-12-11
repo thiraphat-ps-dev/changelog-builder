@@ -1,0 +1,763 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>Changelog Builder: release notes from git log output</title>
+<meta name="description" content="Paste git log output and get release notes grouped by Conventional Commits type, the next version number with the reason for it, and Markdown to copy. Runs entirely in your browser.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23257de0'/%3E%3Cpath d='M9 10h14M9 16h14M9 22h8' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f6f6f4;
+    --surface-1: #ffffff;
+    --surface-2: #f1f1ee;
+    --border: #e3e3e0;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --accent: #257de0;
+    --got: #b3261e;
+    --got-bg: #fdecea;
+    --want: #0b6b2a;
+    --want-bg: #e7f5ea;
+    --warn: #8a5a00;
+    --warn-bg: #fff4d6;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #111111;
+      --surface-1: #191919;
+      --surface-2: #222222;
+      --border: #2e2e2e;
+      --text-primary: #f2f2f2;
+      --text-secondary: #a3a3a3;
+      --accent: #5aa2f0;
+      --got: #ff8a80;
+      --got-bg: #3a1a18;
+      --want: #7ddc95;
+      --want-bg: #15301c;
+      --warn: #ffcc4d;
+      --warn-bg: #3a2f10;
+    }
+  }
+  * { box-sizing: border-box; min-width: 0; }
+  body { margin: 0; background: var(--page); color: var(--text-primary); font: 15px/1.5 var(--sans); }
+  main { max-width: 960px; margin: 0 auto; padding: 40px 20px 80px; }
+  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: -.01em; }
+  h2 { font-size: 17px; margin: 0; letter-spacing: -.01em; overflow-wrap: anywhere; }
+  h3 { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-secondary); margin: 18px 0 6px; font-weight: 600; }
+  .lede { color: var(--text-secondary); margin: 0 0 24px; max-width: 64ch; }
+  .label { display: block; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-secondary); margin: 0 0 4px; }
+  textarea {
+    width: 100%; min-height: 170px; resize: vertical; padding: 12px;
+    font: 13px/1.5 var(--mono); color: var(--text-primary);
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px;
+  }
+  input[type=text], input[type=date], input[type=url] {
+    width: 100%; padding: 7px 10px; font: 13px/1.5 var(--mono); color: var(--text-primary);
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
+  }
+  textarea:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visible, a:focus-visible, pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .bar { margin: 10px 0 6px; justify-content: space-between; }
+  button {
+    font: inherit; color: var(--text-primary); background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer;
+  }
+  button:hover { background: var(--surface-2); }
+  #status { color: var(--text-secondary); font-size: 13px; }
+  .note { color: var(--text-secondary); font-size: 13px; margin: 0 0 20px; }
+  code { font: 13px/1.45 var(--mono); background: var(--surface-2); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  a { color: var(--accent); }
+
+  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 12px; margin: 0 0 10px; }
+  .fields .wide { grid-column: 1 / -1; }
+  .hint { color: var(--text-secondary); font-size: 12px; margin: 3px 0 0; }
+  .hint.bad { color: var(--got); }
+  .checks { display: flex; flex-direction: column; gap: 4px; margin: 0 0 28px; font-size: 13.5px; }
+  .checks label { display: flex; gap: 8px; align-items: baseline; }
+  .checks input { flex: none; margin: 0; accent-color: var(--accent); }
+  .checks label.off { color: var(--text-secondary); }
+
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; margin-top: 16px; }
+  .head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .head button { margin-left: auto; font-size: 12px; padding: 5px 9px; }
+  .badge { font: 600 11px var(--mono); letter-spacing: .04em; padding: 3px 8px; border-radius: 999px; }
+  .badge.major { background: var(--got-bg); color: var(--got); }
+  .badge.minor { background: var(--want-bg); color: var(--want); }
+  .badge.patch { background: var(--surface-2); color: var(--text-secondary); }
+  .ver { font: 600 26px/1.2 var(--mono); margin: 0; overflow-wrap: anywhere; }
+  .ver .from { color: var(--text-secondary); font-weight: 400; }
+  .say { font-size: 16px; margin: 6px 0 0; max-width: 70ch; }
+  .sub { color: var(--text-secondary); font-size: 13.5px; margin: 6px 0 0; max-width: 74ch; }
+  .sub.warn { color: var(--warn); }
+
+  ul.items { margin: 0; padding: 0; list-style: none; }
+  ul.items > li { padding: 7px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+  ul.items > li:first-child { border-top: 0; }
+  .items .refs { color: var(--text-secondary); font-size: 13px; margin-left: 6px; white-space: nowrap; }
+  .items .refs code, .items .refs a { margin-left: 4px; }
+  .items p { margin: 3px 0 0; color: var(--text-secondary); font-size: 13.5px; max-width: 76ch; }
+  .sec.breaking h3 { color: var(--got); }
+  .sec.other h3 { color: var(--warn); }
+
+  details { margin-top: 14px; }
+  summary { cursor: pointer; font-size: 13px; color: var(--text-secondary); }
+  pre.src { font: 12.5px/1.45 var(--mono); background: var(--surface-2); border-radius: 8px; padding: 10px 12px; overflow-x: auto; margin: 8px 0 0; white-space: pre; }
+  .empty { color: var(--text-secondary); text-align: center; padding: 28px 0; }
+  footer { margin-top: 40px; color: var(--text-secondary); font-size: 13px; }
+  footer a { color: inherit; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Changelog Builder</h1>
+  <p class="lede">Paste <code>git log</code> output and get release notes grouped by Conventional Commits type, the next version number with the reason for it, and Markdown to copy.</p>
+
+  <label for="input" class="label">git log output</label>
+  <textarea id="input" spellcheck="false" autocomplete="off" placeholder="a1b2c3d (HEAD -> main) feat(cart): add quantity stepper (#3)&#10;d4e5f6a fix(checkout): keep the coupon code after a failed payment (#7)&#10;0a1b2c3 (tag: v1.2.0) docs: describe environment variables&#10;…"></textarea>
+  <div class="row bar">
+    <div class="row">
+      <button id="s1" type="button">Load sample</button>
+      <button id="s2" type="button">Load sample: full log with bodies</button>
+      <button id="clear" type="button">Clear</button>
+    </div>
+    <div id="status" role="status" aria-live="polite"></div>
+  </div>
+  <p class="note">Works with <code>git log --oneline</code>, the default <code>git log</code>, <code>--pretty=format:"%h %s"</code> and <code>"%H %s"</code>, with or without <code>--decorate</code>. The format is detected from the text. Nothing leaves this tab: the page's Content-Security-Policy blocks every network request.</p>
+
+  <div class="fields">
+    <div>
+      <label for="version" class="label">Current version</label>
+      <input id="version" type="text" spellcheck="false" autocomplete="off" placeholder="1.2.0">
+      <p id="version-hint" class="hint"></p>
+    </div>
+    <div>
+      <label for="date" class="label">Release date</label>
+      <input id="date" type="date">
+    </div>
+    <div class="wide">
+      <label for="repo" class="label">Repository URL (optional, adds links to the Markdown)</label>
+      <input id="repo" type="url" spellcheck="false" autocomplete="off" placeholder="https://github.com/your-name/shop-web">
+      <p id="repo-hint" class="hint"></p>
+    </div>
+  </div>
+  <div class="checks">
+    <label id="since-label" for="since"><input id="since" type="checkbox" checked><span id="since-text">Only commits after the latest tag (no tag found in the text)</span></label>
+    <label for="merges"><input id="merges" type="checkbox"><span>Keep merge commits (listed under Other)</span></label>
+    <label for="rest"><input id="rest" type="checkbox" checked><span>Put docs, refactor, test, chore, ci, build, style, revert and other commits in the Markdown too</span></label>
+  </div>
+
+  <section id="out" aria-label="Release notes"></section>
+
+  <footer>Changelog Builder reads the pasted text only. It does not run git, contact your repository or check that a tag or issue exists, and the version it suggests is a reading of the commit messages, not of the code. <a href="https://github.com/thiraphat-ps-dev/changelog-builder">Source</a> · <a href="https://thiraphat-ps-dev.github.io/thira-tools/">Thira Tools</a></footer>
+</main>
+
+<script>
+/*core*/
+const CB = (() => {
+  'use strict';
+
+  // ---------- sections ----------
+  const SECTIONS = [
+    { key: 'breaking', title: 'Breaking changes', main: true },
+    { key: 'feat', title: 'Features', main: true },
+    { key: 'fix', title: 'Fixes', main: true },
+    { key: 'perf', title: 'Performance', main: true },
+    { key: 'docs', title: 'Documentation', main: false },
+    { key: 'refactor', title: 'Refactoring', main: false },
+    { key: 'test', title: 'Tests', main: false },
+    { key: 'chore', title: 'Chores', main: false },
+    { key: 'ci', title: 'CI', main: false },
+    { key: 'build', title: 'Build', main: false },
+    { key: 'style', title: 'Style', main: false },
+    { key: 'revert', title: 'Reverts', main: false },
+    { key: 'other', title: 'Other', main: false }
+  ];
+  const TYPES = { feat: 'feat', feature: 'feat', fix: 'fix', bugfix: 'fix', hotfix: 'fix', perf: 'perf', docs: 'docs', doc: 'docs', refactor: 'refactor', test: 'test', tests: 'test', chore: 'chore', ci: 'ci', build: 'build', style: 'style', revert: 'revert' };
+
+  // ---------- versions ----------
+  function parseVersion(s) {
+    const m = /^\s*v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$/.exec(s || '');
+    return m ? { major: +m[1], minor: +m[2], patch: +m[3], pre: m[4] || '' } : null;
+  }
+  const fmt = v => v.major + '.' + v.minor + '.' + v.patch + (v.pre ? '-' + v.pre : '');
+
+  // The same arithmetic as `npm version major|minor|patch`: a prerelease moves to the release it leads up to.
+  function nextVersion(current, level) {
+    const v = parseVersion(current);
+    if (!v || !level) return null;
+    const zero = v.major === 0;
+    const applied = zero && level === 'major' ? 'minor' : level;
+    const n = { major: v.major, minor: v.minor, patch: v.patch, pre: '' };
+    if (applied === 'major') {
+      if (v.minor !== 0 || v.patch !== 0 || !v.pre) n.major++;
+      n.minor = 0; n.patch = 0;
+    } else if (applied === 'minor') {
+      if (v.patch !== 0 || !v.pre) n.minor++;
+      n.patch = 0;
+    } else if (!v.pre) n.patch++;
+    return { current: fmt(v), next: fmt(n), level, applied, zero, prerelease: !!v.pre };
+  }
+
+  // ---------- reading git's text ----------
+  const HASH = '[0-9a-f]{7,40}';
+  const COMMIT_LINE = new RegExp('^commit (' + HASH + '|[0-9a-f]{64})(?: \\((.*)\\))?$');
+  const ONE_LINE = new RegExp('^[\\s*|\\\\/_]*(' + HASH + '|[0-9a-f]{64})(?:\\s+(.*))?$');
+  const GRAPH_ONLY = /^[\s*|\\/_]*$/;
+  const MERGE = /^(Merge (pull request #\d+|(remote-tracking )?branch(es)? |tag |commit |.+ into )|Merged in .+\(pull request #\d+\))/;
+
+  const cleanLines = text => String(text || '').replace(/\x1b\[[0-9;]*m/g, '').split(/\r\n|\r|\n/).map(l => l.replace(/\s+$/, ''));
+
+  // "(HEAD -> main, tag: v1.2.0, origin/main)": every item is a ref name, so none has a space in it.
+  function parseDecoration(s) {
+    const items = s.split(', ');
+    if (!items.every(i => /^(HEAD( -> \S+)?|tag: \S+|\S+)$/.test(i))) return null;
+    return { refs: items, tags: items.filter(i => i.startsWith('tag: ')).map(i => i.slice(5)) };
+  }
+  const newCommit = (hash, subject, body, deco, merge) => ({ hash, subject, body, refs: deco ? deco.refs : [], tags: deco ? deco.tags : [], merge: merge || MERGE.test(subject) });
+
+  function parseBlocks(lines) {
+    const raw = [];
+    let cur = null, inHeader = false, skipped = 0;
+    for (const line of lines) {
+      const m = COMMIT_LINE.exec(line);
+      if (m) { cur = { hash: m[1], deco: m[2], headers: {}, msg: [] }; raw.push(cur); inHeader = true; continue; }
+      if (!cur) { if (line.trim()) skipped++; continue; }
+      if (inHeader) {
+        if (!line.trim()) { inHeader = false; continue; }
+        const hm = /^(\w+):\s*(.*)$/.exec(line);
+        if (hm) cur.headers[hm[1].toLowerCase()] = hm[2];
+        continue;
+      }
+      if (/^( {4}|\t)/.test(line)) cur.msg.push(line.replace(/^( {4}|\t)/, ''));
+      else if (!line.trim()) cur.msg.push('');
+      else skipped++;
+    }
+    const commits = raw.map(r => {
+      const msg = r.msg.slice();
+      while (msg.length && !msg[0].trim()) msg.shift();
+      while (msg.length && !msg[msg.length - 1].trim()) msg.pop();
+      const gap = msg.findIndex(l => !l.trim());
+      // git's own subject is the first paragraph on one line
+      const subject = (gap < 0 ? msg : msg.slice(0, gap)).map(l => l.trim()).join(' ');
+      const body = gap < 0 ? '' : msg.slice(gap + 1).join('\n').replace(/^\n+/, '');
+      return newCommit(r.hash, subject, body, r.deco ? parseDecoration(r.deco) : null, 'merge' in r.headers);
+    });
+    return { format: 'default', commits, skipped };
+  }
+
+  function parseLog(text) {
+    const lines = cleanLines(text);
+    if (lines.some(l => COMMIT_LINE.test(l))) return parseBlocks(lines);
+    const real = lines.filter(l => !GRAPH_ONLY.test(l));
+    if (!real.length) return { format: 'empty', commits: [], skipped: 0 };
+    const hits = real.map(l => ONE_LINE.exec(l));
+    if (hits.filter(Boolean).length * 2 < real.length) {
+      // no hashes: one subject per line, as --pretty=format:"%s" prints
+      return { format: 'subjects', commits: real.map(l => newCommit(null, l.trim(), '', null, false)), skipped: 0 };
+    }
+    const commits = [];
+    let skipped = 0;
+    for (const m of hits) {
+      if (!m) { skipped++; continue; }
+      let subject = m[2] || '', deco = null;
+      const dm = /^\((.*?)\)\s+(.+)$/.exec(subject);
+      if (dm && (deco = parseDecoration(dm[1]))) subject = dm[2];
+      commits.push(newCommit(m[1], subject, '', deco, false));
+    }
+    return { format: 'oneline', commits, skipped };
+  }
+
+  // ---------- reading one commit message ----------
+  function issuesIn(s) {
+    const out = [];
+    s.replace(/(^|[^\w&])#(\d+)\b/g, (all, pre, n) => { if (!out.includes(+n)) out.push(+n); return all; });
+    return out;
+  }
+  // "(#12)" or "(#12, #13)" at the end of a subject is the reference, not part of the sentence
+  function splitRefs(s) {
+    const m = /^(.*?)\s*\((#\d+(?:,\s*#\d+)*)\)$/.exec(s);
+    return m && m[1] ? { text: m[1], refs: issuesIn(m[2]) } : { text: s, refs: [] };
+  }
+  function breakingNote(body) {
+    const lines = body.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const m = /^BREAKING[ -]CHANGE:\s*(.*)$/.exec(lines[i]);
+      if (!m) continue;
+      const note = [m[1]];
+      for (let j = i + 1; j < lines.length; j++) {
+        if (!lines[j].trim() || /^[A-Za-z][\w-]*(: | #)/.test(lines[j])) break;
+        note.push(lines[j].trim());
+      }
+      return note.filter(Boolean).join(' ');
+    }
+    return null;
+  }
+
+  function classify(c) {
+    const e = { hash: c.hash, short: c.hash ? c.hash.slice(0, 7) : null, subject: c.subject, body: c.body, tags: c.tags, merge: c.merge,
+      type: 'other', rawType: null, scope: null, conventional: false, knownType: false, breaking: false, note: null };
+    let text = c.subject;
+    const m = /^([A-Za-z][\w-]*)(?:\(([^()]*)\))?(!)?:\s+(\S.*)$/.exec(c.subject);
+    const rv = /^Revert "(.+)"\.?$/.exec(c.subject);
+    if (c.merge) { /* a merge is neither conventional nor "no convention": it is counted on its own */ }
+    else if (m) {
+      e.conventional = true;
+      e.rawType = m[1].toLowerCase();
+      e.breaking = !!m[3];
+      if (TYPES[e.rawType]) { e.knownType = true; e.type = TYPES[e.rawType]; e.scope = m[2] || null; text = m[4]; }
+    } else if (rv) {
+      e.conventional = true; e.knownType = true; e.rawType = 'revert'; e.type = 'revert'; text = rv[1];
+    }
+    const note = c.body ? breakingNote(c.body) : null;
+    if (note !== null) { e.breaking = true; e.note = note || null; }
+    const sp = splitRefs(text);
+    e.text = sp.text;
+    e.refs = sp.refs;
+    e.issues = issuesIn(c.subject);
+    e.section = e.breaking ? 'breaking' : e.type;
+    return e;
+  }
+
+  // "v1.2.0", "1.2.0" or "shop-web@1.2.0": the version a tag names, and what comes before the number
+  function tagVersion(name) {
+    const m = /^(.*?)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(name);
+    return m && parseVersion(m[2]) ? { prefix: m[1], version: m[2] } : null;
+  }
+
+  // ---------- the whole thing ----------
+  function build(text, opts) {
+    opts = opts || {};
+    const parsed = parseLog(text);
+    const all = parsed.commits.map(classify);
+    let latestTag = null;
+    const at = all.findIndex(e => e.tags.length);
+    if (at >= 0) {
+      const name = all[at].tags.find(tagVersion) || all[at].tags[0];
+      const tv = tagVersion(name);
+      latestTag = { name, index: at, version: tv ? tv.version : null, prefix: tv ? tv.prefix : null, tagged: all.filter(e => e.tags.length).length };
+    }
+    const cut = !!latestTag && opts.sinceTag !== false;
+    const pool = cut ? all.slice(0, latestTag.index) : all;
+    const merges = pool.filter(e => e.merge).length;
+    const used = opts.keepMerges ? pool : pool.filter(e => !e.merge);
+    const sections = SECTIONS.map(s => ({ key: s.key, title: s.title, main: s.main, items: used.filter(e => e.section === s.key) })).filter(s => s.items.length);
+    const count = f => used.filter(f).length;
+    const counts = {
+      breaking: count(e => e.breaking),
+      feat: count(e => e.type === 'feat'),
+      fix: count(e => e.type === 'fix'),
+      nonConventional: count(e => !e.conventional && !e.merge),
+      unknownType: count(e => e.conventional && !e.knownType)
+    };
+    const bump = !used.length ? null : counts.breaking ? 'major' : counts.feat ? 'minor' : 'patch';
+    return { format: parsed.format, hasBodies: parsed.format === 'default', skipped: parsed.skipped, total: all.length, latestTag, cut,
+      older: all.length - pool.length, merges, mergesDropped: opts.keepMerges ? 0 : merges, commits: used, sections, counts, bump };
+  }
+
+  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many || one + 's');
+
+  // The suggested version and one line saying why.
+  function suggest(result, current) {
+    const c = result.counts, level = result.bump;
+    if (!level) return { level: null, next: null, why: 'no commits to release', error: null };
+    let why = c.breaking ? plural(c.breaking, 'breaking change') + ' → major'
+      : c.feat ? plural(c.feat, 'feature') + ', no breaking changes → minor'
+      : 'no breaking changes or features → patch';
+    const typed = String(current || '').trim();
+    if (!typed) return { level, next: null, why, error: null };
+    const nv = nextVersion(typed, level);
+    if (!nv) return { level, next: null, why, error: '"' + typed + '" is not a version like 1.2.3 or v1.2.3-beta.1.' };
+    if (nv.zero && level === 'major') why = plural(c.breaking, 'breaking change') + ' → minor, because ' + nv.current + ' is a 0.x version, where a breaking change raises the minor number, not the major';
+    if (nv.prerelease) why += '. ' + nv.current + ' is a prerelease, so the next release is ' + nv.next;
+    return { level, applied: nv.applied, current: nv.current, next: nv.next, why, error: null };
+  }
+
+  // ---------- Markdown ----------
+  // Accepts https://host/owner/repo, with or without .git or a trailing slash, and git@host:owner/repo.git
+  function repoUrl(s) {
+    s = String(s || '').trim();
+    if (!s) return null;
+    const ssh = /^git@([^:\s]+):(\S+)$/.exec(s);
+    if (ssh) s = 'https://' + ssh[1] + '/' + ssh[2];
+    s = s.replace(/[?#].*$/, '').replace(/\/+$/, '').replace(/\.git$/, '');
+    return /^https?:\/\/[^\s\/<>()\[\]"'`\\]+(\/[^\s<>()\[\]"'`\\]+)+$/.test(s) ? s : null;
+  }
+  // A "<" outside backticks would be read as an HTML tag by Markdown renderers and vanish.
+  const mdText = s => s.split(/(`[^`]*`)/).map((part, i) => i % 2 ? part : part.replace(/</g, '\\<')).join('');
+  const linkIssues = (s, repo) => repo ? s.replace(/(^|[^\w&\[])#(\d+)\b/g, (all, pre, n) => pre + '[#' + n + '](' + repo + '/issues/' + n + ')') : s;
+
+  function mdItem(e, repo) {
+    let line = '- ';
+    if (e.scope) line += '**' + mdText(e.scope) + ':** ';
+    line += linkIssues(mdText(e.text), repo);
+    if (e.refs.length) line += ' (' + e.refs.map(n => repo ? '[#' + n + '](' + repo + '/issues/' + n + ')' : '#' + n).join(', ') + ')';
+    if (e.short) line += ' (' + (repo ? '[' + e.short + '](' + repo + '/commit/' + e.hash + ')' : e.short) + ')';
+    if (e.note) line += '\n  - ' + linkIssues(mdText(e.note), repo);
+    return line;
+  }
+
+  function markdown(result, opts) {
+    opts = opts || {};
+    if (!result.commits.length) return '';
+    const repo = repoUrl(opts.repo);
+    const version = opts.version ? String(opts.version).replace(/^v/, '') : null;
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(opts.date || '') ? opts.date : null;
+    const out = [version ? '## [' + version + ']' + (date ? ' - ' + date : '') : '## [Unreleased]'];
+    for (const s of result.sections) {
+      if (!s.main && opts.rest === false) continue;
+      out.push('', '### ' + s.title, '');
+      for (const e of s.items) out.push(mdItem(e, repo));
+    }
+    const t = result.latestTag;
+    if (repo && version && result.cut && t && t.version && opts.current && parseVersion(opts.current) && fmt(parseVersion(opts.current)) === fmt(parseVersion(t.version))) {
+      out.push('', '[' + version + ']: ' + repo + '/compare/' + t.name + '...' + t.prefix + version);
+    }
+    return out.join('\n') + '\n';
+  }
+
+  const SAMPLE_ONELINE = [
+    "363440b (HEAD -> main) chore(release): tidy the release script",
+    "4165de2 fixed typo in footer",
+    "54f1729 Merge branch 'hotfix/login'",
+    "d0444c3 (hotfix/login) fix: handle expired sessions on the login page",
+    "a6af5fc style: format with prettier",
+    "8d8f994 build(deps): bump vite from 5.4.1 to 5.4.2 (#21)",
+    "36ced08 ci: cache node_modules between runs",
+    "cb4e93c test(cart): cover empty cart totals",
+    "471bc82 revert: restore the old banner copy",
+    "3af68ad Revert \"feat(search): filter products by price range (#12)\"",
+    "a6a60a0 Update README wording",
+    "f00d4b4 refactor(checkout): move address validation into one module",
+    "484667e feat(api)!: drop the v1 orders endpoint (#18)",
+    "fcb7f04 perf(images): lazy-load product thumbnails below the fold (#16)",
+    "c3f995f Merge pull request #15 from shop-web/feature/wishlist",
+    "dcfa18c (feature/wishlist) feat(wishlist): save items for later",
+    "84dfc90 fix(cart): stop the total going negative when a coupon exceeds it (#14)",
+    "15869cb feat(search): filter products by price range (#12)",
+    "6569560 (tag: v1.2.0) docs: describe environment variables",
+    "5db5348 fix(checkout): keep the coupon code after a failed payment (#7)",
+    "3987ee7 (tag: v1.1.0) feat(cart): add quantity stepper (#3)",
+    "4da3ad5 chore: initial project setup"
+  ].join('\n');
+  const SAMPLE_FULL = [
+    "commit 363440b7449620d430fef9e53bec5d35422495be (HEAD -> main)",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Sun Nov 22 10:00:00 2026 +0000",
+    "",
+    "    chore(release): tidy the release script",
+    "",
+    "commit 4165de2cc7435b701068c52c6a9befea0e0f7dfd",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Sat Nov 21 10:00:00 2026 +0000",
+    "",
+    "    fixed typo in footer",
+    "",
+    "commit 54f1729dc123f28f0a8d4164d6f3725136a6efa7",
+    "Merge: a6af5fc d0444c3",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Fri Nov 20 10:00:00 2026 +0000",
+    "",
+    "    Merge branch 'hotfix/login'",
+    "",
+    "commit d0444c3cf06920f4c6ce84b107377b13236faa22 (hotfix/login)",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Thu Nov 19 10:00:00 2026 +0000",
+    "",
+    "    fix: handle expired sessions on the login page",
+    "",
+    "commit a6af5fca94090fed572f7da7e019d7043a224a83",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Wed Nov 18 10:00:00 2026 +0000",
+    "",
+    "    style: format with prettier",
+    "",
+    "commit 8d8f994d546e28385271f1b8112000b966399d41",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Tue Nov 17 10:00:00 2026 +0000",
+    "",
+    "    build(deps): bump vite from 5.4.1 to 5.4.2 (#21)",
+    "",
+    "commit 36ced08a741da162aab54026bca8ee8dd1ed6595",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Mon Nov 16 10:00:00 2026 +0000",
+    "",
+    "    ci: cache node_modules between runs",
+    "",
+    "commit cb4e93cbacad7b62703bbff3b76be015cc77a159",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Sun Nov 15 10:00:00 2026 +0000",
+    "",
+    "    test(cart): cover empty cart totals",
+    "",
+    "commit 471bc82b38fdcfaf0cc85fddc37ca13e1d42f915",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Sat Nov 14 10:00:00 2026 +0000",
+    "",
+    "    revert: restore the old banner copy",
+    "",
+    "commit 3af68ad07f156826f1245fd96b038698b89e16b4",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Fri Nov 13 10:00:00 2026 +0000",
+    "",
+    "    Revert \"feat(search): filter products by price range (#12)\"",
+    "    ",
+    "    This reverts commit 15869cb89175a5373e9648b6fbbc19497a3d66fa.",
+    "",
+    "commit a6a60a0c8656c444b1dd20c0c49e5df13c1dd38d",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Thu Nov 12 10:00:00 2026 +0000",
+    "",
+    "    Update README wording",
+    "",
+    "commit f00d4b47934447b09f7df72f14bdbf2b7c9c58f4",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Wed Nov 11 10:00:00 2026 +0000",
+    "",
+    "    refactor(checkout): move address validation into one module",
+    "    ",
+    "    All forms now share the same rules.",
+    "    ",
+    "    BREAKING CHANGE: validateAddress returns a result object",
+    "    instead of throwing on invalid input.",
+    "",
+    "commit 484667e66c7a75810850e872d54e0679f9e10cb9",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Tue Nov 10 10:00:00 2026 +0000",
+    "",
+    "    feat(api)!: drop the v1 orders endpoint (#18)",
+    "    ",
+    "    Clients must call /v2/orders. The v1 route now returns 410.",
+    "",
+    "commit fcb7f0407725a7abdea14c09cfb59b05cf46aa8d",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Mon Nov 9 10:00:00 2026 +0000",
+    "",
+    "    perf(images): lazy-load product thumbnails below the fold (#16)",
+    "",
+    "commit c3f995f447b922788e01272e207d3c721f1e2270",
+    "Merge: 84dfc90 dcfa18c",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Sun Nov 8 10:00:00 2026 +0000",
+    "",
+    "    Merge pull request #15 from shop-web/feature/wishlist",
+    "",
+    "commit dcfa18c8e8c8d7f42ac7d7d62323b1dfec7bc956 (feature/wishlist)",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Sat Nov 7 10:00:00 2026 +0000",
+    "",
+    "    feat(wishlist): save items for later",
+    "",
+    "commit 84dfc9041c1efd7bcaa494ecc310b1200cd18239",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Fri Nov 6 10:00:00 2026 +0000",
+    "",
+    "    fix(cart): stop the total going negative when a coupon exceeds it (#14)",
+    "    ",
+    "    The discount is now capped at the cart subtotal.",
+    "    ",
+    "    Fixes #13",
+    "",
+    "commit 15869cb89175a5373e9648b6fbbc19497a3d66fa",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Thu Nov 5 10:00:00 2026 +0000",
+    "",
+    "    feat(search): filter products by price range (#12)",
+    "",
+    "commit 65695603b0e0a10b09b3819792d6ee7ae89f9712 (tag: v1.2.0)",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Wed Nov 4 10:00:00 2026 +0000",
+    "",
+    "    docs: describe environment variables",
+    "",
+    "commit 5db5348d65d6c5072a77b2d53ea0a5371fd9d4dc",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Tue Nov 3 10:00:00 2026 +0000",
+    "",
+    "    fix(checkout): keep the coupon code after a failed payment (#7)",
+    "",
+    "commit 3987ee77063c832ea5fd5f6a795e15e5bb3208dd (tag: v1.1.0)",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Mon Nov 2 10:00:00 2026 +0000",
+    "",
+    "    feat(cart): add quantity stepper (#3)",
+    "",
+    "commit 4da3ad530336d6bb70392d22aa267fe7850342bc",
+    "Author: shop-web dev <dev@example.com>",
+    "Date:   Sun Nov 1 10:00:00 2026 +0000",
+    "",
+    "    chore: initial project setup"
+  ].join('\n');
+
+  return { SECTIONS, parseVersion, nextVersion, parseLog, classify, build, suggest, repoUrl, markdown, samples: { oneline: SAMPLE_ONELINE, full: SAMPLE_FULL } };
+})();
+if (typeof module !== 'undefined') module.exports = CB;
+
+/*ui*/
+if (typeof document !== 'undefined') (() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    for (const k in (attrs || {})) {
+      if (k === 'class') el.className = attrs[k];
+      else el.setAttribute(k, attrs[k]);
+    }
+    for (const kid of kids.flat(Infinity)) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
+    return el;
+  }
+  const code = t => h('code', null, t);
+  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many || one + 's');
+
+  function copy(text, btn) {
+    const label = btn.textContent;
+    const done = () => { btn.textContent = 'Copied'; setTimeout(() => { btn.textContent = label; }, 1200); };
+    const fallback = () => {
+      const ta = h('textarea', { style: 'position:fixed;opacity:0' }); ta.value = text;
+      document.body.append(ta); ta.select();
+      try { document.execCommand('copy'); done(); } catch (e) {}
+      ta.remove();
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+    else fallback();
+  }
+  function copyButton(label, text) {
+    const btn = h('button', { type: 'button' }, label);
+    btn.addEventListener('click', () => copy(text, btn));
+    return btn;
+  }
+
+  const FORMAT = { default: 'default git log format', oneline: 'one line per commit', subjects: 'subjects only, no hashes' };
+  const link = (href, text) => h('a', { href, rel: 'noopener noreferrer' }, text);
+
+  // Issue numbers inside a sentence become links when a repository URL is set.
+  function withIssues(text, repo) {
+    if (!repo) return [text];
+    const out = [];
+    let last = 0;
+    text.replace(/(^|[^\w&])#(\d+)\b/g, (all, pre, n, at) => {
+      out.push(text.slice(last, at + pre.length), link(repo + '/issues/' + n, '#' + n));
+      last = at + all.length;
+      return all;
+    });
+    out.push(text.slice(last));
+    return out;
+  }
+
+  function item(e, repo) {
+    const refs = h('span', { class: 'refs' });
+    for (const n of e.refs) refs.append(repo ? link(repo + '/issues/' + n, '#' + n) : code('#' + n));
+    if (e.short) refs.append(repo ? link(repo + '/commit/' + e.hash, e.short) : code(e.short));
+    return h('li', null,
+      e.scope ? [h('b', null, e.scope + ':'), ' '] : null,
+      withIssues(e.text, repo),
+      refs.childNodes.length ? refs : null,
+      e.note ? h('p', null, withIssues(e.note, repo)) : null);
+  }
+  const section = (s, repo) => h('div', { class: 'sec ' + s.key }, h('h3', null, s.title + ' (' + s.items.length + ')'), h('ul', { class: 'items' }, s.items.map(e => item(e, repo))));
+
+  function summaryCard(r, sg) {
+    const el = h('article', { class: 'card' });
+    const head = h('div', { class: 'head' }, h('h2', null, 'Next version'));
+    if (sg.level) head.append(h('span', { class: 'badge ' + (sg.applied || sg.level) }, (sg.applied || sg.level).toUpperCase()));
+    if (sg.next) head.append(copyButton('Copy version', sg.next));
+    el.append(head);
+    if (sg.next) el.append(h('p', { class: 'ver' }, h('span', { class: 'from' }, sg.current + ' → '), sg.next));
+    else if (sg.level) el.append(h('p', { class: 'ver' }, h('span', { class: 'from' }, sg.error ? 'Version not read' : 'Enter the current version above')));
+    el.append(h('p', { class: 'say' }, 'Why this version: ', sg.why, '.'));
+    if (sg.error) el.append(h('p', { class: 'sub warn' }, sg.error));
+
+    const facts = [plural(r.total, 'commit') + ' read (' + FORMAT[r.format] + ').'];
+    if (r.cut) facts.push(r.older + ' at or below tag ' + r.latestTag.name + ' left out.');
+    if (r.mergesDropped) facts.push(plural(r.mergesDropped, 'merge commit') + ' dropped.');
+    if (r.counts.nonConventional) facts.push(plural(r.counts.nonConventional, 'commit follows', 'commits follow') + ' no convention and ' + (r.counts.nonConventional === 1 ? 'is' : 'are') + ' listed under Other.');
+    if (r.counts.unknownType) facts.push(plural(r.counts.unknownType, 'commit uses', 'commits use') + ' a type this tool does not group and ' + (r.counts.unknownType === 1 ? 'is' : 'are') + ' listed under Other.');
+    if (r.skipped) facts.push(plural(r.skipped, 'line') + ' could not be read as part of a commit and ' + (r.skipped === 1 ? 'was' : 'were') + ' ignored.');
+    el.append(h('p', { class: 'sub' }, facts.join(' ')));
+    if (!r.hasBodies && r.commits.length) el.append(h('p', { class: 'sub' }, 'This format has no commit bodies, so a ', code('BREAKING CHANGE:'), ' footer cannot be seen. Only ', code('type!:'), ' marks a breaking change here. Paste the default ', code('git log'), ' output to include footers.'));
+    return el;
+  }
+
+  function notesCard(r, repo) {
+    const el = h('article', { class: 'card' }, h('div', { class: 'head' }, h('h2', null, 'Release notes')));
+    const main = r.sections.filter(s => s.main), rest = r.sections.filter(s => !s.main);
+    for (const s of main) el.append(section(s, repo));
+    if (!main.length) el.append(h('p', { class: 'sub' }, 'No breaking changes, features, fixes or performance commits.'));
+    if (rest.length) {
+      const n = rest.reduce((a, s) => a + s.items.length, 0);
+      el.append(h('details', null,
+        h('summary', null, plural(n, 'more commit') + ': ' + rest.map(s => s.title.toLowerCase() + ' ' + s.items.length).join(', ')),
+        rest.map(s => section(s, repo))));
+    }
+    return el;
+  }
+
+  function markdownCard(md) {
+    return h('article', { class: 'card' },
+      h('div', { class: 'head' }, h('h2', null, 'Markdown'), copyButton('Copy Markdown', md)),
+      h('pre', { class: 'src', tabindex: '0', 'aria-label': 'Markdown release notes' }, md));
+  }
+
+  let versionTyped = false;
+  function render() {
+    const text = $('input').value, out = $('out');
+    const r = CB.build(text, { sinceTag: $('since').checked, keepMerges: $('merges').checked });
+    out.textContent = '';
+
+    const tag = r.latestTag;
+    $('since').disabled = !tag;
+    $('since-label').className = tag ? '' : 'off';
+    $('since-text').textContent = tag ? 'Only commits after the latest tag (' + tag.name + ')' : 'Only commits after the latest tag (no tag found in the text)';
+
+    // Prefill the current version from the tag unless the user typed their own.
+    const vEl = $('version');
+    if (!versionTyped) vEl.value = tag && tag.version ? tag.version : '';
+    $('version-hint').textContent = !versionTyped && vEl.value ? 'Taken from tag ' + tag.name + '.' : '';
+
+    const repo = CB.repoUrl($('repo').value);
+    const repoTyped = $('repo').value.trim();
+    $('repo-hint').className = 'hint' + (repoTyped && !repo ? ' bad' : '');
+    $('repo-hint').textContent = repoTyped && !repo ? 'Not a repository URL such as https://github.com/owner/name, so no links are added.' : repo ? 'Links use GitHub paths: /issues/123, /commit/<hash> and /compare/a...b.' : '';
+
+    if (!text.trim()) { $('status').textContent = ''; return; }
+    if (!r.total) {
+      $('status').textContent = 'No commits found';
+      out.append(h('p', { class: 'empty' }, 'No commits found in that text. Paste the output of "git log --oneline" or "git log".'));
+      return;
+    }
+    const sg = CB.suggest(r, vEl.value);
+    $('status').textContent = plural(r.commits.length, 'commit') + ' in the notes' + (sg.next ? ', next version ' + sg.next : '');
+    out.append(summaryCard(r, sg));
+    if (!r.commits.length) {
+      out.append(h('p', { class: 'empty' }, r.cut && tag.index === 0
+        ? 'The latest tag (' + tag.name + ') is on the newest commit, so nothing comes after it. Untick "Only commits after the latest tag" to use the whole log.'
+        : 'Every commit in range is a merge commit. Tick "Keep merge commits" to list them.'));
+      return;
+    }
+    out.append(notesCard(r, repo));
+    out.append(markdownCard(CB.markdown(r, { version: sg.next, current: vEl.value, date: $('date').value, repo: $('repo').value, rest: $('rest').checked })));
+  }
+
+  const now = new Date();
+  $('date').value = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+
+  let timer;
+  const later = () => { clearTimeout(timer); timer = setTimeout(render, 120); };
+  $('version').addEventListener('input', () => { versionTyped = $('version').value.trim() !== ''; });
+  for (const id of ['input', 'version', 'repo']) $(id).addEventListener('input', later);
+  for (const id of ['date', 'since', 'merges', 'rest']) $(id).addEventListener('change', render);
+  const load = s => () => { $('input').value = s; render(); };
+  $('s1').addEventListener('click', load(CB.samples.oneline));
+  $('s2').addEventListener('click', load(CB.samples.full));
+  $('clear').addEventListener('click', () => { $('input').value = ''; render(); $('input').focus(); });
+  render();
+})();
+</script>
+</body>
+</html>
